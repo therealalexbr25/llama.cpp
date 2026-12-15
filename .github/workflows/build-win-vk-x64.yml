@@ -33,31 +33,34 @@ jobs:
           & "$env:RUNNER_TEMP\VulkanSDK-Installer.exe" --accept-licenses --default-answer --confirm-command install
           Add-Content $env:GITHUB_ENV "VULKAN_SDK=C:\VulkanSDK\${env:VULKAN_VERSION}"
 
-      - name: Install Ninja
-        id: install_ninja
+      - name: Install Ninja & LLVM
         run: |
-          choco install ninja
-
-      - name: Install LLVM
-        run: |
-          choco install llvm --version=22.1.8
-          echo "C:\Program Files\LLVM\bin" >> $env:GITHUB_PATH
+          choco install -y ninja
+          choco install -y llvm --version=22.1.8
+          Add-Content -Path $env:GITHUB_PATH -Value "C:\ProgramData\chocolatey\bin"
+          Add-Content -Path $env:GITHUB_PATH -Value "C:\Program Files\LLVM\bin"
 
       - name: Configure & Build llama-server
         id: cmake_build
         run: |
+          $ErrorActionPreference = "Stop"
+          ninja --version
+          clang --version
           cmake -S . -B build -G "Ninja Multi-Config" `
-            -DCMAKE_TOOLCHAIN_FILE=cmake/x64-windows-llvm.cmake `
-            -DCMAKE_BUILD_TYPE=Release `
-            -DGGML_NATIVE=OFF `
-            -DLLAMA_BUILD_SERVER=ON `
-            -DGGML_VULKAN=ON `
-            -DGGML_BACKEND_DL=ON `
-            -DBUILD_SHARED_LIBS=ON `
-            -DLLAMA_BUILD_TESTS=OFF `
-            -DLLAMA_BUILD_EXAMPLES=OFF `
-            -DLLAMA_OPENSSL=OFF
+            "-DCMAKE_TOOLCHAIN_FILE=cmake/x64-windows-llvm.cmake" `
+            "-DCMAKE_BUILD_TYPE=Release" `
+            "-DGGML_NATIVE=OFF" `
+            "-DGGML_CPU_ALL_VARIANTS=ON" `
+            "-DLLAMA_BUILD_SERVER=ON" `
+            "-DGGML_VULKAN=ON" `
+            "-DGGML_BACKEND_DL=ON" `
+            "-DBUILD_SHARED_LIBS=ON" `
+            "-DLLAMA_BUILD_TESTS=OFF" `
+            "-DLLAMA_BUILD_EXAMPLES=OFF" `
+            "-DLLAMA_OPENSSL=OFF"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build build --config Release --target llama-server -j ${env:NUMBER_OF_PROCESSORS}
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Stage build outputs
         run: |
