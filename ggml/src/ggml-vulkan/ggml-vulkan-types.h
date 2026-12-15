@@ -634,6 +634,23 @@ static constexpr std::initializer_list<std::array<int, 3>> hc_post_sigmoid_gate_
     { 2, 2, 1 }, // hc_post->src[2] == scale (post)
 };
 
+static constexpr std::initializer_list<ggml_op> l2_norm_scale_pattern { GGML_OP_L2_NORM, GGML_OP_SCALE };
+
+static constexpr std::initializer_list<ggml_op> add_scale_pattern { GGML_OP_ADD, GGML_OP_SCALE };
+
+// inkling2 cross-pass control gate: (cur - tanh(forget)*cur) + tanh(gain)*message
+static constexpr std::initializer_list<ggml_op> inkling_control_gate_pattern {
+    GGML_OP_UNARY, GGML_OP_UNARY, GGML_OP_MUL, GGML_OP_SUB, GGML_OP_MUL, GGML_OP_ADD
+};
+
+static constexpr std::initializer_list<std::array<int, 3>> inkling_control_gate_edges {
+    { 2, 0, 1 }, // mul(forget, cur)->src[0] == forget (node 1)
+    { 3, 1, 2 }, // sub(cur, mul)->src[1]    == mul(forget, cur) (node 2)
+    { 4, 0, 0 }, // mul(gain, msg)->src[0]   == gain (node 0)
+    { 5, 0, 3 }, // add(sub, mul)->src[0]    == sub (node 3)
+    { 5, 1, 4 }, // add(sub, mul)->src[1]    == mul(gain, msg) (node 4)
+};
+
 static constexpr std::initializer_list<std::array<int, 3>> topk_moe_early_softmax_norm_edges {
     { 1, 0, 0 }, // reshape->src[0]  == softmax
     { 2, 0, 0 }, // argsort->src[0]  == softmax
@@ -1056,6 +1073,8 @@ struct vk_device_struct {
     vk_pipeline pipeline_dsv4_hc_pre_gated_f32;
     vk_pipeline pipeline_dsv4_hc_post_f32;
     vk_pipeline pipeline_dsv4_hc_post_nocomb_f32;
+    vk_pipeline pipeline_add_scale_f32;
+    vk_pipeline pipeline_inkling_control_gate_f32;
     vk_pipeline pipeline_top_k_mask_f16;
     vk_pipeline pipeline_top_k_mask_f32;
     vk_pipeline pipeline_top_k_rows[3]; // I32 list, F16 mask, F32 mask
@@ -1445,6 +1464,9 @@ struct ggml_backend_vk_context {
     // QSA indexer gather+add+top_k fused into one radix-select
     bool fused_topk_qsa {};
     bool fused_hc_post_gate {};
+    bool fused_l2_norm_scale {};
+    bool fused_add_scale {};
+    bool fused_inkling_control_gate {};
     rms_norm_mode fused_rms_norm_mode {RMS_NORM_COUNT};
 
     // for GGML_VK_PERF_LOGGER

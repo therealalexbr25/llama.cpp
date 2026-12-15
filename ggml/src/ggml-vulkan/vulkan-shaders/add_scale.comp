@@ -1,0 +1,36 @@
+#version 450
+
+#extension GL_EXT_control_flow_attributes : require
+
+const uint num_threads = 128;
+
+layout(local_size_x = num_threads, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform parameter
+{
+    uint  ne;
+    uint  a_offset;
+    uint  b_offset;
+    uint  d_offset;
+    float scale;
+} p;
+
+layout(binding = 0, std430) readonly  buffer A { float data_a[]; };
+layout(binding = 1, std430) readonly  buffer B { float data_b[]; };
+layout(binding = 2, std430) writeonly buffer D { float data_d[]; };
+
+void main() {
+    uint idx = gl_GlobalInvocationID.z * 262144u + gl_GlobalInvocationID.y * 512u + gl_GlobalInvocationID.x;
+
+    // num_threads * num_iter must equal 512, to match the wg_denoms and idx calculation
+    const uint num_iter = 4;
+
+    [[unroll]] for (uint i = 0; i < num_iter; ++i) {
+        if (idx >= p.ne) {
+            continue;
+        }
+
+        data_d[p.d_offset + idx] = (data_a[p.a_offset + idx] + data_b[p.b_offset + idx]) * p.scale;
+        idx += num_threads;
+    }
+}

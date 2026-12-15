@@ -1,0 +1,48 @@
+#version 450
+
+#extension GL_EXT_control_flow_attributes : require
+
+const uint num_threads = 128;
+
+layout(local_size_x = num_threads, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform parameter
+{
+    uint ne;
+    uint cur_offset;
+    uint f_offset;
+    uint g_offset;
+    uint msg_offset;
+    uint d_offset;
+} p;
+
+layout(binding = 0, std430) readonly  buffer Cur { float data_cur[]; };
+layout(binding = 1, std430) readonly  buffer F   { float data_f[];   };
+layout(binding = 2, std430) readonly  buffer G   { float data_g[];   };
+layout(binding = 3, std430) readonly  buffer Msg { float data_msg[]; };
+layout(binding = 4, std430) writeonly buffer D   { float data_d[];   };
+
+float op_tanh(float x) {
+    return 1.0f - 2.0f / (exp(2.0f * x) + 1.0f);
+}
+
+void main() {
+    uint idx = gl_GlobalInvocationID.z * 262144u + gl_GlobalInvocationID.y * 512u + gl_GlobalInvocationID.x;
+
+    // num_threads * num_iter must equal 512, to match the wg_denoms and idx calculation
+    const uint num_iter = 4;
+
+    [[unroll]] for (uint i = 0; i < num_iter; ++i) {
+        if (idx >= p.ne) {
+            continue;
+        }
+
+        const float cur = data_cur[p.cur_offset + idx];
+        const float f   = op_tanh(data_f[p.f_offset + idx]);
+        const float g   = op_tanh(data_g[p.g_offset + idx]);
+        const float msg = data_msg[p.msg_offset + idx];
+
+        data_d[p.d_offset + idx] = (cur - f * cur) + g * msg;
+        idx += num_threads;
+    }
+}

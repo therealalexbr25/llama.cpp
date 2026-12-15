@@ -293,6 +293,27 @@ struct vk_op_dsv4_hc_post_push_constants {
     float    gate_scale_out;
 };
 
+struct vk_op_add_scale_push_constants {
+    uint32_t ne;
+    uint32_t a_offset;
+    uint32_t b_offset;
+    uint32_t d_offset;
+    float    scale;
+};
+
+static_assert(sizeof(vk_op_add_scale_push_constants) <= 128, "sizeof(vk_op_add_scale_push_constants) must be <= 128");
+
+struct vk_op_inkling_control_gate_push_constants {
+    uint32_t ne;
+    uint32_t cur_offset;
+    uint32_t f_offset;
+    uint32_t g_offset;
+    uint32_t msg_offset;
+    uint32_t d_offset;
+};
+
+static_assert(sizeof(vk_op_inkling_control_gate_push_constants) <= 128, "sizeof(vk_op_inkling_control_gate_push_constants) must be <= 128");
+
 struct vk_op_top_k_mask_push_constants {
     uint32_t n_kv;
     uint32_t n_top;
@@ -1148,6 +1169,23 @@ template <> inline void init_pushconst_tensor_offsets(ggml_backend_vk_context * 
     p.p_offset = get_misalign_bytes(ctx, src2) / ggml_type_size(src2->type);
     p.c_offset = src3 ? get_misalign_bytes(ctx, src3) / ggml_type_size(src3->type) : 0;
     p.d_offset = get_misalign_bytes(ctx, dst)  / ggml_type_size(dst->type);
+}
+
+template <> inline void init_pushconst_tensor_offsets(ggml_backend_vk_context * ctx, vk_op_add_scale_push_constants &p, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * src2, const ggml_tensor * src3, ggml_tensor * dst) {
+    p.a_offset = get_misalign_bytes(ctx, src0) / ggml_type_size(src0->type);
+    p.b_offset = get_misalign_bytes(ctx, src1) / ggml_type_size(src1->type);
+    p.d_offset = get_misalign_bytes(ctx, dst)  / ggml_type_size(dst->type);
+
+    GGML_UNUSED(src2);
+    GGML_UNUSED(src3);
+}
+
+template <> inline void init_pushconst_tensor_offsets(ggml_backend_vk_context * ctx, vk_op_inkling_control_gate_push_constants &p, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * src2, const ggml_tensor * src3, ggml_tensor * dst) {
+    p.cur_offset = get_misalign_bytes(ctx, src0) / ggml_type_size(src0->type);
+    p.f_offset   = get_misalign_bytes(ctx, src1) / ggml_type_size(src1->type);
+    p.g_offset   = get_misalign_bytes(ctx, src2) / ggml_type_size(src2->type);
+    p.msg_offset = get_misalign_bytes(ctx, src3) / ggml_type_size(src3->type);
+    p.d_offset   = get_misalign_bytes(ctx, dst)  / ggml_type_size(dst->type);
 }
 
 // the fifth source, extra, comes from dst
