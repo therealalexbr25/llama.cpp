@@ -2,6 +2,9 @@ name: Build Windows x64 Vulkan (llama-server)
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - phase1-inkling2-vk-fusions
 
 permissions:
   contents: read
