@@ -6,6 +6,7 @@ on:
     branches:
       - phase1-inkling2-vk-fusions
       - phase1b-attnres-fusions
+      - phase2-mmid-smallbatch
 
 permissions:
   contents: read

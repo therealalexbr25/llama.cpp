@@ -157,6 +157,19 @@ FLOAT_TYPE mul_q8_1(const int32_t q_sum, const float da, const vec2 dsb, const i
 }
 #endif
 
+#if defined(DATA_A_IQ4_NL)
+// 2-byte loads for IQ4_NL blocks (18 bytes)
+i32vec2 repack(uint ib, uint iqs) {
+    const uint32_t vui = pack32(u16vec2(data_a_packed16[ib].qs[iqs * 2    ],
+                                        data_a_packed16[ib].qs[iqs * 2 + 1]));
+    return iq4nl_to_i8x8(vui);
+}
+
+FLOAT_TYPE mul_q8_1(const int32_t q_sum, const float da, const vec2 dsb, const int32_t sum_divisor) {
+    return FLOAT_TYPE(da * dsb.x * float(q_sum));
+}
+#endif
+
 #if defined(DATA_A_Q2_0)
 struct a_tile {
     i32vec4 qs;
@@ -177,7 +190,7 @@ FLOAT_TYPE dot_a_tile(const a_tile t) {
     // 16 quants per call => divide sums by 32/16 = 2
     return mul_q8_1(q_sum, t.dm, cache_b_ds, 2);
 }
-#elif defined(DATA_A_QUANT_LEGACY) || defined(DATA_A_MXFP4)
+#elif defined(DATA_A_QUANT_LEGACY) || defined(DATA_A_MXFP4) || defined(DATA_A_IQ4_NL)
 #if defined(DATA_A_Q4_1) || defined(DATA_A_Q5_1)
 #define A_TILE_DM_TYPE FLOAT_TYPEV2
 #else

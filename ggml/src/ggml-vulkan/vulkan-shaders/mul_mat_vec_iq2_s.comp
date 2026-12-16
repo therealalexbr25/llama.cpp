@@ -9,43 +9,53 @@ FLOAT_TYPE temp[NUM_COLS][NUM_ROWS];
 
 void calc_superblock(const uint a_offset, const uint b_offset, const uint itid, const uint i, const uint num_blocks_per_row, const uint first_row, const uint num_rows) {
     const uint y_idx = i * QUANT_K + 16 * itid;
-    const uint nibble_shift = 4 * (itid & 1);
-    const uint ib32 = itid / 2; // 0..7
 
-    uint ibi = a_offset + first_row * num_blocks_per_row + i;
-    [[unroll]] for (uint n = 0; n < num_rows; ++n) {
-        const float d = float(data_a[ibi].d);
-        const uint scale = (data_a[ibi].scales[ib32] >> nibble_shift) & 0xF;
-        const float db = d * (0.5 + scale) * 0.25;
+    float db_vals[NUM_ROWS];
+    uint qh_qs[NUM_ROWS];
+    uint sign16_vals[NUM_ROWS];
+    {
+        uint ibi = a_offset + first_row * num_blocks_per_row + i;
+        [[unroll]] for (uint n = 0; n < num_rows; ++n) {
+            const float d = float(data_a[ibi].d);
+            const uint scale = (uint(data_a_packed16[ibi].scales[itid / 4]) >> (4u * (itid & 3u))) & 0xFu;
+            db_vals[n] = d * (0.5f + float(scale)) * 0.25f;
 
-        const uint qh = data_a[ibi].qh[ib32];
-        const u8vec2 qs16 = unpack8(uint32_t(data_a_packed16[ibi].qs[itid])).xy; // vec4 used due to #12147
-        const u8vec2 sign16 = unpack8(uint32_t(data_a_packed16[ibi].qs[QUANT_K / 16 + itid])).xy;
-        [[unroll]] for (uint l = 0; l < 2; ++l) {
-            const uint8_t sign = sign16[l];
-            const uint qs = qs16[l] | ((qh << (8 - nibble_shift - 2 * l)) & 0x300);
+            const uint qh4 = (uint(data_a_packed16[ibi].qh[itid / 4]) >> (4u * (itid & 3u))) & 0xFu;
+            const uint qs16 = uint(data_a_packed16[ibi].qs[itid]);
+            const uint idx0 = (qs16 & 0xFFu) | ((qh4 & 3u) << 8);
+            const uint idx1 = (qs16 >> 8) | ((qh4 & 0xCu) << 6);
+            qh_qs[n] = idx0 | (idx1 << 10);
+            sign16_vals[n] = uint(data_a_packed16[ibi].qs[QUANT_K / 16 + itid]);
+            ibi += num_blocks_per_row;
+        }
+    }
+
+    [[unroll]] for (uint l = 0; l < 2; ++l) {
+        vec4 b0[NUM_COLS];
+        vec4 b4[NUM_COLS];
+        [[unroll]] for (uint j = 0; j < NUM_COLS; ++j) {
+            const uint b_idx = (j * p.batch_stride_b + b_offset + y_idx) / 4 + 2 * l;
+            b0[j] = vec4(data_b_v4[b_idx + 0]);
+            b4[j] = vec4(data_b_v4[b_idx + 1]);
+        }
+
+        [[unroll]] for (uint n = 0; n < num_rows; ++n) {
+            const uint qs = (qh_qs[n] >> (10u * l)) & 0x3FFu;
             const uvec2 grid = iq2s_grid[qs];
             const vec4 grid0 = vec4(unpack8(grid.x));
             const vec4 grid1 = vec4(unpack8(grid.y));
 
-            [[unroll]] for (uint j = 0; j < NUM_COLS; ++j) {
-                vec4 b0 = vec4(data_b_v4[(j*p.batch_stride_b + b_offset + y_idx) / 4 + 2*l + 0]);
-                vec4 b4 = vec4(data_b_v4[(j*p.batch_stride_b + b_offset + y_idx) / 4 + 2*l + 1]);
+            const uint s8 = (sign16_vals[n] >> (8u * l)) & 0xFFu;
+            const uvec4 smask0 = (uvec4(s8) << uvec4(31u, 30u, 29u, 28u)) & 0x80000000u;
+            const uvec4 smask1 = (uvec4(s8) << uvec4(27u, 26u, 25u, 24u)) & 0x80000000u;
+            const vec4 sgrid0 = uintBitsToFloat(floatBitsToUint(grid0) ^ smask0);
+            const vec4 sgrid1 = uintBitsToFloat(floatBitsToUint(grid1) ^ smask1);
 
-                FLOAT_TYPE sum =
-                      fma(FLOAT_TYPE(b0.x), FLOAT_TYPE((sign &   1) != 0 ? -grid0.x : grid0.x),
-                      fma(FLOAT_TYPE(b0.y), FLOAT_TYPE((sign &   2) != 0 ? -grid0.y : grid0.y),
-                      fma(FLOAT_TYPE(b0.z), FLOAT_TYPE((sign &   4) != 0 ? -grid0.z : grid0.z),
-                      fma(FLOAT_TYPE(b0.w), FLOAT_TYPE((sign &   8) != 0 ? -grid0.w : grid0.w),
-                      fma(FLOAT_TYPE(b4.x), FLOAT_TYPE((sign &  16) != 0 ? -grid1.x : grid1.x),
-                      fma(FLOAT_TYPE(b4.y), FLOAT_TYPE((sign &  32) != 0 ? -grid1.y : grid1.y),
-                      fma(FLOAT_TYPE(b4.z), FLOAT_TYPE((sign &  64) != 0 ? -grid1.z : grid1.z),
-                      fma(FLOAT_TYPE(b4.w), FLOAT_TYPE((sign & 128) != 0 ? -grid1.w : grid1.w),
-                      FLOAT_TYPE(0.0)))))))));
-                temp[j][n] = fma(db, sum, temp[j][n]);
+            [[unroll]] for (uint j = 0; j < NUM_COLS; ++j) {
+                const FLOAT_TYPE sum = FLOAT_TYPE(dot(b0[j], sgrid0) + dot(b4[j], sgrid1));
+                temp[j][n] = fma(FLOAT_TYPE(db_vals[n]), sum, temp[j][n]);
             }
         }
-        ibi += num_blocks_per_row;
     }
 }
 
