@@ -314,6 +314,42 @@ struct vk_op_inkling_control_gate_push_constants {
 
 static_assert(sizeof(vk_op_inkling_control_gate_push_constants) <= 128, "sizeof(vk_op_inkling_control_gate_push_constants) must be <= 128");
 
+struct vk_op_situ_push_constants {
+    uint32_t ne0;
+    uint32_t ne1;
+    uint32_t ne2;
+    uint32_t nbg1;
+    uint32_t nbg2;
+    uint32_t nbu1;
+    uint32_t nbu2;
+    uint32_t g_offset;
+    uint32_t u_offset;
+    uint32_t d_offset;
+    float    g_scale_in;
+    float    g_scale_out;
+    float    u_scale_in;
+    float    u_scale_out;
+};
+
+static_assert(sizeof(vk_op_situ_push_constants) <= 128, "sizeof(vk_op_situ_push_constants) must be <= 128");
+
+struct vk_op_attn_res_mix_push_constants {
+    uint32_t D;
+    uint32_t K;
+    uint32_t Q;
+    uint32_t T;
+    uint32_t nbs1;
+    uint32_t nbs2;
+    uint32_t nbq1;
+    uint32_t nbq2;
+    uint32_t s_offset;
+    uint32_t q_offset;
+    uint32_t d_offset;
+    float    scale;
+};
+
+static_assert(sizeof(vk_op_attn_res_mix_push_constants) <= 128, "sizeof(vk_op_attn_res_mix_push_constants) must be <= 128");
+
 struct vk_op_top_k_mask_push_constants {
     uint32_t n_kv;
     uint32_t n_top;
@@ -1186,6 +1222,24 @@ template <> inline void init_pushconst_tensor_offsets(ggml_backend_vk_context * 
     p.g_offset   = get_misalign_bytes(ctx, src2) / ggml_type_size(src2->type);
     p.msg_offset = get_misalign_bytes(ctx, src3) / ggml_type_size(src3->type);
     p.d_offset   = get_misalign_bytes(ctx, dst)  / ggml_type_size(dst->type);
+}
+
+template <> inline void init_pushconst_tensor_offsets(ggml_backend_vk_context * ctx, vk_op_situ_push_constants &p, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * src2, const ggml_tensor * src3, ggml_tensor * dst) {
+    p.g_offset = get_misalign_bytes(ctx, src0) / ggml_type_size(src0->type);
+    p.u_offset = get_misalign_bytes(ctx, src1) / ggml_type_size(src1->type);
+    p.d_offset = get_misalign_bytes(ctx, dst)  / ggml_type_size(dst->type);
+
+    GGML_UNUSED(src2);
+    GGML_UNUSED(src3);
+}
+
+template <> inline void init_pushconst_tensor_offsets(ggml_backend_vk_context * ctx, vk_op_attn_res_mix_push_constants &p, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * src2, const ggml_tensor * src3, ggml_tensor * dst) {
+    p.s_offset = get_misalign_bytes(ctx, src0) / ggml_type_size(src0->type);
+    p.q_offset = get_misalign_bytes(ctx, src1) / ggml_type_size(src1->type);
+    p.d_offset = get_misalign_bytes(ctx, dst)  / ggml_type_size(dst->type);
+
+    GGML_UNUSED(src2);
+    GGML_UNUSED(src3);
 }
 
 // the fifth source, extra, comes from dst

@@ -1,0 +1,51 @@
+#version 450
+
+layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform parameter
+{
+    uint ne0;
+    uint ne1;
+    uint ne2;
+    uint nbg1;
+    uint nbg2;
+    uint nbu1;
+    uint nbu2;
+    uint g_offset;
+    uint u_offset;
+    uint d_offset;
+    float g_scale_in;
+    float g_scale_out;
+    float u_scale_in;
+    float u_scale_out;
+} p;
+
+layout(binding = 0, std430) readonly  buffer BufG { float data_g[]; };
+layout(binding = 1, std430) readonly  buffer BufU { float data_u[]; };
+layout(binding = 2, std430) writeonly buffer BufD { float data_d[]; };
+
+float op_tanh(float x) {
+    return 1.0f - 2.0f / (exp(2.0f * x) + 1.0f);
+}
+
+float op_sigmoid(float x) {
+    return 1.0f / (1.0f + exp(-x));
+}
+
+void main() {
+    const uint i0 = gl_GlobalInvocationID.x;
+    const uint i1 = gl_WorkGroupID.y;
+    const uint i2 = gl_WorkGroupID.z;
+
+    if (i0 >= p.ne0 || i1 >= p.ne1 || i2 >= p.ne2) {
+        return;
+    }
+
+    const float g = data_g[p.g_offset + i2 * p.nbg2 + i1 * p.nbg1 + i0];
+    const float u = data_u[p.u_offset + i2 * p.nbu2 + i1 * p.nbu1 + i0];
+
+    const float act = (op_tanh(g * p.g_scale_in) * p.g_scale_out) * op_sigmoid(g);
+    const float up  = op_tanh(u * p.u_scale_in) * p.u_scale_out;
+
+    data_d[p.d_offset + (i2 * p.ne1 + i1) * p.ne0 + i0] = act * up;
+}

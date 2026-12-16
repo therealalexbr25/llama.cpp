@@ -4526,6 +4526,17 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
     ggml_vk_create_pipeline(device, device->pipeline_dsv4_hc_post_nocomb_f32,"dsv4_hc_post_nocomb_f32",dsv4_hc_post_f32_len, dsv4_hc_post_f32_data, "main", 5, sizeof(vk_op_dsv4_hc_post_push_constants), {256, 1, 1}, { 256, 0 }, 1);
     ggml_vk_create_pipeline(device, device->pipeline_add_scale_f32,          "add_scale_f32",          add_scale_f32_len,    add_scale_f32_data,    "main", 3, sizeof(vk_op_add_scale_push_constants),    {512, 1, 1}, {}, 1);
     ggml_vk_create_pipeline(device, device->pipeline_inkling_control_gate_f32, "inkling_control_gate_f32", inkling_control_gate_f32_len, inkling_control_gate_f32_data, "main", 5, sizeof(vk_op_inkling_control_gate_push_constants), {512, 1, 1}, {}, 1);
+    ggml_vk_create_pipeline(device, device->pipeline_situ_f32,               "situ_f32",               situ_f32_len,         situ_f32_data,         "main", 3, sizeof(vk_op_situ_push_constants),         {128, 1, 1}, {}, 1);
+    if (device->properties.limits.maxComputeWorkGroupInvocations >= 256 &&
+        device->properties.limits.maxComputeWorkGroupSize[0] >= 256) {
+        const bool attn_res_mix_subgroups = rms_subgroups && device->subgroup_size >= 8 &&
+            (!device->subgroup_size_control || device->subgroup_min_size >= 8);
+        if (attn_res_mix_subgroups) {
+            ggml_vk_create_pipeline(device, device->pipeline_attn_res_mix_f32, "attn_res_mix_f32_subgroup", attn_res_mix_f32_subgroup_len, attn_res_mix_f32_subgroup_data, "main", 3, sizeof(vk_op_attn_res_mix_push_constants), {1, 1, 1}, {}, 1, false, true);
+        } else {
+            ggml_vk_create_pipeline(device, device->pipeline_attn_res_mix_f32, "attn_res_mix_f32",          attn_res_mix_f32_len,          attn_res_mix_f32_data,          "main", 3, sizeof(vk_op_attn_res_mix_push_constants), {1, 1, 1}, {}, 1, false, false);
+        }
+    }
 
     const uint32_t top_k_mask_wg = std::min({256u, device->properties.limits.maxComputeWorkGroupInvocations, device->properties.limits.maxComputeWorkGroupSize[0]});
     ggml_vk_create_pipeline(device, device->pipeline_top_k_mask_f16, "top_k_mask_f16", top_k_mask_f16_len, top_k_mask_f16_data, "main", 6, sizeof(vk_op_top_k_mask_push_constants), {1, 1, 1}, {top_k_mask_wg}, 1);
@@ -12687,6 +12698,93 @@ void ggml_vk_inkling_control_gate(ggml_backend_vk_context * ctx, vk_context& sub
     ggml_vk_dispatch_pipeline(ctx, subctx, pipeline, { cur_buf, f_buf, g_buf, msg_buf, d_buf }, pc, elements);
 }
 
+void ggml_vk_situ(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_cgraph * cgraph, int node_idx) {
+    const ggml_tensor * g_s1 = cgraph->nodes[node_idx + 0];
+    const ggml_tensor * g_s2 = cgraph->nodes[node_idx + 2];
+    const ggml_tensor * u_s1 = cgraph->nodes[node_idx + 5];
+    const ggml_tensor * u_s2 = cgraph->nodes[node_idx + 7];
+    ggml_tensor *       dst  = cgraph->nodes[node_idx + 8];
+
+    const ggml_tensor * g = g_s1->src[0];
+    const ggml_tensor * u = u_s1->src[0];
+
+    VK_LOG_DEBUG("ggml_vk_situ(" << g << ", " << u << ", " << dst << ")");
+
+    vk_pipeline pipeline = ctx->device->pipeline_situ_f32;
+    GGML_ASSERT(pipeline != nullptr);
+
+    ggml_pipeline_request_descriptor_sets(ctx, pipeline, 1);
+
+    const vk_subbuffer g_buf = ggml_vk_tensor_subbuffer(ctx, g,   true);
+    const vk_subbuffer u_buf = ggml_vk_tensor_subbuffer(ctx, u,   true);
+    const vk_subbuffer d_buf = ggml_vk_tensor_subbuffer(ctx, dst, true);
+
+    vk_op_situ_push_constants pc = {
+        (uint32_t)dst->ne[0],
+        (uint32_t)dst->ne[1],
+        (uint32_t)dst->ne[2],
+        ggml_vk_nb_elem(g, 1),
+        ggml_vk_nb_elem(g, 2),
+        ggml_vk_nb_elem(u, 1),
+        ggml_vk_nb_elem(u, 2),
+        0, 0, 0,
+        ggml_get_op_params_f32(g_s1, 0),
+        ggml_get_op_params_f32(g_s2, 0),
+        ggml_get_op_params_f32(u_s1, 0),
+        ggml_get_op_params_f32(u_s2, 0),
+    };
+    init_pushconst_tensor_offsets(ctx, pc, g, u, nullptr, nullptr, dst);
+
+    std::array<uint32_t, 3> elements = {
+        (uint32_t)dst->ne[0],
+        (uint32_t)dst->ne[1],
+        (uint32_t)dst->ne[2],
+    };
+
+    ggml_vk_dispatch_pipeline(ctx, subctx, pipeline, { g_buf, u_buf, d_buf }, pc, elements);
+}
+
+void ggml_vk_attn_res_mix(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_cgraph * cgraph, int node_idx) {
+    const ggml_tensor * mm0     = cgraph->nodes[node_idx + 0];
+    const ggml_tensor * sm      = cgraph->nodes[node_idx + 1];
+    ggml_tensor *       dst     = cgraph->nodes[node_idx + 4];
+    const ggml_tensor * states  = mm0->src[0];
+    const ggml_tensor * queries = mm0->src[1];
+
+    VK_LOG_DEBUG("ggml_vk_attn_res_mix(" << states << ", " << queries << ", " << dst << ")");
+
+    vk_pipeline pipeline = ctx->device->pipeline_attn_res_mix_f32;
+    GGML_ASSERT(pipeline != nullptr);
+
+    ggml_pipeline_request_descriptor_sets(ctx, pipeline, 1);
+
+    const vk_subbuffer s_buf = ggml_vk_tensor_subbuffer(ctx, states,  true);
+    const vk_subbuffer q_buf = ggml_vk_tensor_subbuffer(ctx, queries, true);
+    const vk_subbuffer d_buf = ggml_vk_tensor_subbuffer(ctx, dst,     true);
+
+    vk_op_attn_res_mix_push_constants pc = {
+        (uint32_t)states->ne[0],
+        (uint32_t)states->ne[1],
+        (uint32_t)queries->ne[1],
+        (uint32_t)states->ne[2],
+        ggml_vk_nb_elem(states, 1),
+        ggml_vk_nb_elem(states, 2),
+        ggml_vk_nb_elem(queries, 1),
+        queries->ne[2] > 1 ? ggml_vk_nb_elem(queries, 2) : 0u,
+        0, 0, 0,
+        ggml_get_op_params_f32(sm, 0),
+    };
+    init_pushconst_tensor_offsets(ctx, pc, states, queries, nullptr, nullptr, dst);
+
+    std::array<uint32_t, 3> elements = {
+        (uint32_t)queries->ne[1],
+        (uint32_t)states->ne[2],
+        1u,
+    };
+
+    ggml_vk_dispatch_pipeline(ctx, subctx, pipeline, { s_buf, q_buf, d_buf }, pc, elements);
+}
+
 void ggml_vk_out_prod(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
     const uint32_t src0_type_size = ggml_type_size(src0->type);
     const uint32_t src1_type_size = ggml_type_size(src1->type);
@@ -15313,6 +15411,8 @@ bool ggml_vk_build_graph(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph, in
         if (ctx->fused_hc_post_gate) {
             ggml_tensor * hc_post = cgraph->nodes[node_idx + ctx->num_additional_fused_ops];
             ggml_vk_dsv4_hc_post(ctx, compute_ctx, hc_post->src[0], hc_post->src[1], hc_post->src[2], hc_post->src[3], hc_post, node);
+        } else if (ctx->fused_situ) {
+            ggml_vk_situ(ctx, compute_ctx, cgraph, node_idx);
         } else {
             ggml_vk_scale(ctx, compute_ctx, src0, node);
         }
@@ -15591,7 +15691,11 @@ bool ggml_vk_build_graph(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph, in
 
         break;
     case GGML_OP_MUL_MAT:
-        ggml_vk_mul_mat(ctx, compute_ctx, cgraph, node_idx);
+        if (ctx->fused_attn_res_mix) {
+            ggml_vk_attn_res_mix(ctx, compute_ctx, cgraph, node_idx);
+        } else {
+            ggml_vk_mul_mat(ctx, compute_ctx, cgraph, node_idx);
+        }
 
         break;
     case GGML_OP_MUL_MAT_ID:
@@ -16597,6 +16701,200 @@ static bool ggml_vk_can_fuse_inkling_control_gate(const struct ggml_cgraph * cgr
     return true;
 }
 
+static bool ggml_vk_can_fuse_situ(const ggml_backend_vk_context * ctx, const struct ggml_cgraph * cgraph, int node_idx) {
+    if (ctx->device->pipeline_situ_f32 == nullptr) {
+        return false;
+    }
+
+    if (!ggml_can_fuse_subgraph(cgraph, node_idx, situ_pattern, { node_idx + 8 }) ||
+        !ggml_check_edges(cgraph, node_idx, situ_edges)) {
+        return false;
+    }
+
+    const ggml_tensor * g_s1  = cgraph->nodes[node_idx + 0];
+    const ggml_tensor * g_th  = cgraph->nodes[node_idx + 1];
+    const ggml_tensor * g_s2  = cgraph->nodes[node_idx + 2];
+    const ggml_tensor * g_sig = cgraph->nodes[node_idx + 3];
+    const ggml_tensor * u_s1  = cgraph->nodes[node_idx + 5];
+    const ggml_tensor * u_th  = cgraph->nodes[node_idx + 6];
+    const ggml_tensor * u_s2  = cgraph->nodes[node_idx + 7];
+    const ggml_tensor * dst   = cgraph->nodes[node_idx + 8];
+
+    const ggml_tensor * g = g_s1->src[0];
+    const ggml_tensor * u = u_s1->src[0];
+    if (g == nullptr || u == nullptr || g_sig->src[0] != g) {
+        return false;
+    }
+
+    if (ggml_get_unary_op(g_th)  != GGML_UNARY_OP_TANH ||
+        ggml_get_unary_op(g_sig) != GGML_UNARY_OP_SIGMOID ||
+        ggml_get_unary_op(u_th)  != GGML_UNARY_OP_TANH) {
+        return false;
+    }
+
+    if (ggml_get_op_params_f32(g_s1, 1) != 0.0f ||
+        ggml_get_op_params_f32(g_s2, 1) != 0.0f ||
+        ggml_get_op_params_f32(u_s1, 1) != 0.0f ||
+        ggml_get_op_params_f32(u_s2, 1) != 0.0f) {
+        return false;
+    }
+
+    if (g->type != GGML_TYPE_F32 || u->type != GGML_TYPE_F32) {
+        return false;
+    }
+    for (int k = 0; k < 9; ++k) {
+        if (cgraph->nodes[node_idx + k]->type != GGML_TYPE_F32) {
+            return false;
+        }
+    }
+
+    if (!ggml_are_same_shape(g, dst) || !ggml_are_same_shape(u, dst) || dst->ne[3] != 1) {
+        return false;
+    }
+
+    if (dst->ne[0] <= 0 || dst->ne[1] <= 0 || dst->ne[2] <= 0) {
+        return false;
+    }
+
+    if (!ggml_is_contiguous_rows(g) || !ggml_is_contiguous_rows(u) || !ggml_is_contiguous(dst)) {
+        return false;
+    }
+
+    if ((g->nb[1] % 4) != 0 || (g->nb[2] % 4) != 0 ||
+        (u->nb[1] % 4) != 0 || (u->nb[2] % 4) != 0) {
+        return false;
+    }
+
+    const uint64_t u32_max = std::numeric_limits<uint32_t>::max();
+    if ((uint64_t)ggml_nelements(dst) > u32_max ||
+        (uint64_t)(g->nb[1] / 4) > u32_max || (uint64_t)(g->nb[2] / 4) > u32_max ||
+        (uint64_t)(u->nb[1] / 4) > u32_max || (uint64_t)(u->nb[2] / 4) > u32_max) {
+        return false;
+    }
+
+    const uint64_t g_max_idx = (uint64_t)(dst->ne[2] - 1) * (g->nb[2] / 4) +
+                               (uint64_t)(dst->ne[1] - 1) * (g->nb[1] / 4) +
+                               (uint64_t)dst->ne[0];
+    const uint64_t u_max_idx = (uint64_t)(dst->ne[2] - 1) * (u->nb[2] / 4) +
+                               (uint64_t)(dst->ne[1] - 1) * (u->nb[1] / 4) +
+                               (uint64_t)dst->ne[0];
+    if (g_max_idx > u32_max || u_max_idx > u32_max) {
+        return false;
+    }
+
+    const auto & max_wg = ctx->device->properties.limits.maxComputeWorkGroupCount;
+    return CEIL_DIV((uint64_t)dst->ne[0], 128ull) <= max_wg[0] &&
+           (uint64_t)dst->ne[1] <= max_wg[1] &&
+           (uint64_t)dst->ne[2] <= max_wg[2];
+}
+
+static bool ggml_vk_can_fuse_attn_res_mix(const ggml_backend_vk_context * ctx, const struct ggml_cgraph * cgraph, int node_idx) {
+    if (ctx->device->pipeline_attn_res_mix_f32 == nullptr) {
+        return false;
+    }
+
+    if (node_idx + 4 >= cgraph->n_nodes) {
+        return false;
+    }
+
+    for (int k = 0; k < 5; ++k) {
+        const ggml_tensor * n = cgraph->nodes[node_idx + k];
+        if (n->op != attn_res_mix_pattern.begin()[k] || (n->flags & GGML_TENSOR_FLAG_COMPUTE) == 0) {
+            return false;
+        }
+        if (k < 4) {
+            if ((n->flags & GGML_TENSOR_FLAG_OUTPUT) != 0 || ggml_node_get_use_count(cgraph, node_idx + k) != 1) {
+                return false;
+            }
+        }
+    }
+
+    const ggml_tensor * mm0  = cgraph->nodes[node_idx + 0];
+    const ggml_tensor * sm   = cgraph->nodes[node_idx + 1];
+    const ggml_tensor * tr   = cgraph->nodes[node_idx + 2];
+    const ggml_tensor * cont = cgraph->nodes[node_idx + 3];
+    const ggml_tensor * dst  = cgraph->nodes[node_idx + 4];
+
+    const ggml_tensor * states  = mm0->src[0];
+    const ggml_tensor * queries = mm0->src[1];
+    if (states == nullptr || queries == nullptr || mm0->src[2] != nullptr || mm0->view_src != nullptr) {
+        return false;
+    }
+
+    if (sm->src[0] != mm0 || sm->src[1] != nullptr || sm->src[2] != nullptr || sm->view_src != nullptr ||
+        ggml_get_op_params_f32(sm, 1) != 0.0f) {
+        return false;
+    }
+
+    const ggml_tensor * states_base = states->view_src ? states->view_src : states;
+    if (tr->src[0] != states || tr->view_src != states_base || tr->view_offs != states->view_offs ||
+        tr->ne[0] != states->ne[1] || tr->ne[1] != states->ne[0] ||
+        tr->ne[2] != states->ne[2] || tr->ne[3] != states->ne[3] ||
+        tr->nb[0] != states->nb[1] || tr->nb[1] != states->nb[0] ||
+        tr->nb[2] != states->nb[2] || tr->nb[3] != states->nb[3]) {
+        return false;
+    }
+
+    if (cont->src[0] != tr || cont->view_src != nullptr) {
+        return false;
+    }
+
+    if (dst->src[0] != cont || dst->src[1] != sm || dst->src[2] != nullptr || dst->view_src != nullptr) {
+        return false;
+    }
+
+    if (states->type != GGML_TYPE_F32 || queries->type != GGML_TYPE_F32 ||
+        mm0->type != GGML_TYPE_F32 || sm->type != GGML_TYPE_F32 ||
+        tr->type != GGML_TYPE_F32 || cont->type != GGML_TYPE_F32 ||
+        dst->type != GGML_TYPE_F32) {
+        return false;
+    }
+
+    const int64_t D = states->ne[0];
+    const int64_t K = states->ne[1];
+    const int64_t Q = queries->ne[1];
+    const int64_t T = states->ne[2];
+
+    if (D < 1 || K < 1 || K > 64 || Q < 1 || T < 1) {
+        return false;
+    }
+
+    if (queries->ne[0] != D || (queries->ne[2] != T && queries->ne[2] != 1) ||
+        states->ne[3] != 1 || queries->ne[3] != 1 || dst->ne[3] != 1 ||
+        dst->ne[0] != D || dst->ne[1] != Q || dst->ne[2] != T) {
+        return false;
+    }
+
+    if (!ggml_is_contiguous_rows(states) || !ggml_is_contiguous_rows(queries) || !ggml_is_contiguous(dst)) {
+        return false;
+    }
+
+    if ((states->nb[1] % 4) != 0 || (states->nb[2] % 4) != 0 ||
+        (queries->nb[1] % 4) != 0 || (queries->nb[2] % 4) != 0) {
+        return false;
+    }
+
+    const uint64_t u32_max = std::numeric_limits<uint32_t>::max();
+    const uint64_t nbs1 = states->nb[1] / 4;
+    const uint64_t nbs2 = states->nb[2] / 4;
+    const uint64_t nbq1 = queries->nb[1] / 4;
+    const uint64_t nbq2 = queries->ne[2] > 1 ? queries->nb[2] / 4 : 0;
+
+    if ((uint64_t)D > u32_max || (uint64_t)ggml_nelements(dst) > u32_max ||
+        nbs1 > u32_max || nbs2 > u32_max || nbq1 > u32_max || nbq2 > u32_max) {
+        return false;
+    }
+
+    const uint64_t s_max_idx = (uint64_t)(T - 1) * nbs2 + (uint64_t)(K - 1) * nbs1 + (uint64_t)D;
+    const uint64_t q_max_idx = (uint64_t)(T - 1) * nbq2 + (uint64_t)(Q - 1) * nbq1 + (uint64_t)D;
+    if (s_max_idx > u32_max || q_max_idx > u32_max) {
+        return false;
+    }
+
+    const auto & max_wg = ctx->device->properties.limits.maxComputeWorkGroupCount;
+    return (uint64_t)Q <= max_wg[0] && (uint64_t)T <= max_wg[1];
+}
+
 bool ggml_vk_can_fuse(const ggml_backend_vk_context * ctx, const struct ggml_cgraph * cgraph, int node_idx, std::initializer_list<enum ggml_op> ops) {
     if (ops.size() == 2 && ops.begin()[0] == GGML_OP_UNARY && ops.begin()[1] == GGML_OP_MUL) {
         return ggml_vk_can_fuse_unary_mul_pair(cgraph, node_idx);
@@ -17523,6 +17821,8 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
         ctx->fused_l2_norm_scale = false;
         ctx->fused_add_scale = false;
         ctx->fused_inkling_control_gate = false;
+        ctx->fused_situ = false;
+        ctx->fused_attn_res_mix = false;
         ctx->fused_rms_norm_mode = RMS_NORM_COUNT;
         const char *fusion_string {};
         if (!ctx->device->disable_fusion) {
@@ -17639,6 +17939,16 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
                 ctx->fused_inkling_control_gate = true;
                 fusion_string = "INKLING_CONTROL_GATE";
                 std::fill_n(op_srcs_fused_elementwise, ctx->num_additional_fused_ops + 1, true);
+            } else if (ggml_vk_can_fuse_situ(ctx, cgraph, i)) {
+                ctx->num_additional_fused_ops = situ_pattern.size() - 1;
+                ctx->fused_situ = true;
+                fusion_string = "SITU";
+                std::fill_n(op_srcs_fused_elementwise, ctx->num_additional_fused_ops + 1, false);
+            } else if (ggml_vk_can_fuse_attn_res_mix(ctx, cgraph, i)) {
+                ctx->num_additional_fused_ops = attn_res_mix_pattern.size() - 1;
+                ctx->fused_attn_res_mix = true;
+                fusion_string = "ATTN_RES_MIX";
+                std::fill_n(op_srcs_fused_elementwise, ctx->num_additional_fused_ops + 1, false);
             } else if (ggml_vk_can_fuse(ctx, cgraph, i, { GGML_OP_UNARY, GGML_OP_MUL })) {
                 ctx->num_additional_fused_ops = 1;
                 switch (ggml_get_unary_op(cgraph->nodes[i])) {
@@ -17796,6 +18106,8 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
                 ctx->fused_l2_norm_scale = false;
                 ctx->fused_add_scale = false;
                 ctx->fused_inkling_control_gate = false;
+                ctx->fused_situ = false;
+                ctx->fused_attn_res_mix = false;
                 ctx->fused_rms_norm_mode = RMS_NORM_COUNT;
                 fusion_string = nullptr;
             }
@@ -18087,9 +18399,29 @@ void ggml_vk_graph_optimize(ggml_backend_t backend, struct ggml_cgraph * graph, 
             keep_pattern(inkling_control_gate_pattern);
             continue;
         }
+        if (match_pattern(situ_pattern, first_unused)) {
+            add_pattern_alloc_deps(situ_pattern, first_unused + (int) situ_pattern.size() - 1);
+            keep_pattern(situ_pattern);
+            continue;
+        }
+        if (match_pattern(attn_res_mix_pattern, first_unused)) {
+            add_pattern_alloc_deps(attn_res_mix_pattern, first_unused + (int) attn_res_mix_pattern.size() - 1);
+            keep_pattern(attn_res_mix_pattern);
+            continue;
+        }
 
         // First, grab the next unused node.
         current_set.push_back(first_unused);
+
+        // Protect all nodes of attn_res_mix_pattern across both passes (including the interior TRANSPOSE view).
+        auto const &in_attn_res_mix_pattern = [&](int n) -> bool {
+            for (int o = 0; o < (int) attn_res_mix_pattern.size(); ++o) {
+                if (n - o >= 0 && match_pattern(attn_res_mix_pattern, n - o)) {
+                    return true;
+                }
+            }
+            return false;
+        };
 
         // Loop through the next N nodes. Grab any that don't depend on other nodes that
         // haven't already been run. Nodes that have already been run have used[i] set
@@ -18123,6 +18455,14 @@ void ggml_vk_graph_optimize(ggml_backend_t backend, struct ggml_cgraph * graph, 
                 }
                 return false;
             };
+            auto const &in_situ_pattern = [&](int n) -> bool {
+                for (int o = 0; o < (int) situ_pattern.size(); ++o) {
+                    if (n - o >= 0 && match_pattern(situ_pattern, n - o)) {
+                        return true;
+                    }
+                }
+                return false;
+            };
             if (match_pattern(ggml_vk_topk_moe_norm_pattern(graph, j, TOPK_MOE_EARLY_SOFTMAX_NORM), j) ||
                 match_pattern(ggml_vk_topk_moe_norm_pattern(graph, j, TOPK_MOE_SIGMOID_NORM_BIAS), j) ||
                 match_pattern(ggml_vk_topk_moe_norm_pattern(graph, j, TOPK_MOE_SQRT_SOFTPLUS_NORM_BIAS), j) ||
@@ -18131,6 +18471,8 @@ void ggml_vk_graph_optimize(ggml_backend_t backend, struct ggml_cgraph * graph, 
                 match_pattern(snake_pattern, j) ||
                 in_qsa_pattern(j) ||
                 in_inkling_control_gate_pattern(j) ||
+                in_situ_pattern(j) ||
+                in_attn_res_mix_pattern(j) ||
                 match_pattern(rms_norm_mul_add_mul_pattern, j) ||
                 match_pattern(rms_norm_mul_add_pattern, j) ||
                 match_pattern(rms_norm_mul_rope_view_set_rows_pattern, j) ||
@@ -18294,6 +18636,9 @@ void ggml_vk_graph_optimize(ggml_backend_t backend, struct ggml_cgraph * graph, 
                     continue;
                 }
                 if (!is_empty(graph->nodes[j])) {
+                    continue;
+                }
+                if (in_attn_res_mix_pattern(j)) {
                     continue;
                 }
                 bool ok = true;

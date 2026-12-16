@@ -1,0 +1,137 @@
+#version 450
+
+#extension GL_EXT_control_flow_attributes : enable
+#if USE_SUBGROUP_ADD
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#endif
+
+const uint BLOCK_SIZE = 256;
+const uint K_MAX = 64;
+
+layout(local_size_x = BLOCK_SIZE, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform parameter
+{
+    uint D;
+    uint K;
+    uint Q;
+    uint T;
+    uint nbs1;
+    uint nbs2;
+    uint nbq1;
+    uint nbq2;
+    uint s_offset;
+    uint q_offset;
+    uint d_offset;
+    float scale;
+} p;
+
+layout(binding = 0, std430) readonly  buffer BufS { float data_s[]; };
+layout(binding = 1, std430) readonly  buffer BufQ { float data_q[]; };
+layout(binding = 2, std430) writeonly buffer BufD { float data_d[]; };
+
+#if USE_SUBGROUP_ADD
+// BLOCK_SIZE=256 and host requires subgroup_size >= 8 -> gl_NumSubgroups <= 32
+shared float partial_sh[K_MAX][32];
+#else
+shared float red_sh[BLOCK_SIZE];
+#endif
+
+shared float w_sh[K_MAX];
+shared float max_sh;
+shared float inv_sum_sh;
+
+void main() {
+    const uint q = gl_WorkGroupID.x;
+    const uint t = gl_WorkGroupID.y;
+    const uint tid = gl_LocalInvocationID.x;
+
+    if (q >= p.Q || t >= p.T) {
+        return;
+    }
+
+    const uint s_base = p.s_offset + t * p.nbs2;
+    const uint q_base = p.q_offset + t * p.nbq2 + q * p.nbq1;
+    const uint d_base = p.d_offset + (t * p.Q + q) * p.D;
+
+    // Pass 1: Dot products scores[k] = dot(states[:, k, t], queries[:, q, t]) * scale
+    for (uint k = 0; k < p.K; ++k) {
+        const uint sk_base = s_base + k * p.nbs1;
+        float sum = 0.0f;
+        for (uint d = tid; d < p.D; d += BLOCK_SIZE) {
+            sum = fma(data_s[sk_base + d], data_q[q_base + d], sum);
+        }
+
+#if USE_SUBGROUP_ADD
+        sum = subgroupAdd(sum);
+        if (subgroupElect()) {
+            partial_sh[k][gl_SubgroupID] = sum;
+        }
+#else
+        red_sh[tid] = sum;
+        barrier();
+        [[unroll]] for (uint s = BLOCK_SIZE / 2; s > 0; s >>= 1) {
+            if (tid < s) {
+                sum += red_sh[tid + s];
+                red_sh[tid] = sum;
+            }
+            barrier();
+        }
+        if (tid == 0) {
+            w_sh[k] = red_sh[0] * p.scale;
+        }
+        barrier();
+#endif
+    }
+
+#if USE_SUBGROUP_ADD
+    barrier();
+    if (tid < p.K) {
+        float total = 0.0f;
+        for (uint sg = 0; sg < gl_NumSubgroups; ++sg) {
+            total += partial_sh[tid][sg];
+        }
+        w_sh[tid] = total * p.scale;
+    }
+    barrier();
+#endif
+
+    // Pass 2: FP32 Softmax over w_sh[0..p.K-1]
+    if (tid == 0) {
+        float max_v = w_sh[0];
+        for (uint k = 1; k < p.K; ++k) {
+            max_v = max(max_v, w_sh[k]);
+        }
+        max_sh = max_v;
+    }
+    barrier();
+
+    if (tid < p.K) {
+        w_sh[tid] = exp(w_sh[tid] - max_sh);
+    }
+    barrier();
+
+    if (tid == 0) {
+        float sum_e = 0.0f;
+        for (uint k = 0; k < p.K; ++k) {
+            sum_e += w_sh[k];
+        }
+        inv_sum_sh = 1.0f / sum_e;
+    }
+    barrier();
+
+    if (tid < p.K) {
+        w_sh[tid] *= inv_sum_sh;
+    }
+    barrier();
+
+    // Pass 3: Weighted sum dst[d, q, t] = sum_k w_sh[k] * states[d, k, t]
+    for (uint d = tid; d < p.D; d += BLOCK_SIZE) {
+        float acc = 0.0f;
+        for (uint k = 0; k < p.K; ++k) {
+            acc = fma(w_sh[k], data_s[s_base + k * p.nbs1 + d], acc);
+        }
+        data_d[d_base + d] = acc;
+    }
+}

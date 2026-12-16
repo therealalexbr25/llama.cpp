@@ -651,6 +651,28 @@ static constexpr std::initializer_list<std::array<int, 3>> inkling_control_gate_
     { 5, 1, 4 }, // add(sub, mul)->src[1]    == mul(gain, msg) (node 4)
 };
 
+// situ(gate, up) = (g_scale_out*tanh(gate*g_scale_in))*sigmoid(gate) * (u_scale_out*tanh(up*u_scale_in))
+static constexpr std::initializer_list<ggml_op> situ_pattern {
+    GGML_OP_SCALE, GGML_OP_UNARY, GGML_OP_SCALE, GGML_OP_UNARY, GGML_OP_MUL,
+    GGML_OP_SCALE, GGML_OP_UNARY, GGML_OP_SCALE, GGML_OP_MUL
+};
+
+static constexpr std::initializer_list<std::array<int, 3>> situ_edges {
+    { 1, 0, 0 }, // tanh(g_s1)->src[0]      == g_s1 (node 0)
+    { 2, 0, 1 }, // scale(g_th)->src[0]     == g_th (node 1)
+    { 4, 0, 2 }, // mul(g_s2, g_sig)->src[0]== g_s2 (node 2)
+    { 4, 1, 3 }, // mul(g_s2, g_sig)->src[1]== g_sig (node 3)
+    { 6, 0, 5 }, // tanh(u_s1)->src[0]      == u_s1 (node 5)
+    { 7, 0, 6 }, // scale(u_th)->src[0]     == u_th (node 6)
+    { 8, 0, 4 }, // mul(act, u_s2)->src[0]  == act (node 4)
+    { 8, 1, 7 }, // mul(act, u_s2)->src[1]  == u_s2 (node 7)
+};
+
+// inkling2 depth-attention residual mix: mul_mat(cont(transpose(states)), softmax(mul_mat(states, queries)))
+static constexpr std::initializer_list<ggml_op> attn_res_mix_pattern {
+    GGML_OP_MUL_MAT, GGML_OP_SOFT_MAX, GGML_OP_TRANSPOSE, GGML_OP_CONT, GGML_OP_MUL_MAT
+};
+
 static constexpr std::initializer_list<std::array<int, 3>> topk_moe_early_softmax_norm_edges {
     { 1, 0, 0 }, // reshape->src[0]  == softmax
     { 2, 0, 0 }, // argsort->src[0]  == softmax
@@ -1075,6 +1097,8 @@ struct vk_device_struct {
     vk_pipeline pipeline_dsv4_hc_post_nocomb_f32;
     vk_pipeline pipeline_add_scale_f32;
     vk_pipeline pipeline_inkling_control_gate_f32;
+    vk_pipeline pipeline_situ_f32;
+    vk_pipeline pipeline_attn_res_mix_f32;
     vk_pipeline pipeline_top_k_mask_f16;
     vk_pipeline pipeline_top_k_mask_f32;
     vk_pipeline pipeline_top_k_rows[3]; // I32 list, F16 mask, F32 mask
@@ -1467,6 +1491,8 @@ struct ggml_backend_vk_context {
     bool fused_l2_norm_scale {};
     bool fused_add_scale {};
     bool fused_inkling_control_gate {};
+    bool fused_situ {};
+    bool fused_attn_res_mix {};
     rms_norm_mode fused_rms_norm_mode {RMS_NORM_COUNT};
 
     // for GGML_VK_PERF_LOGGER
