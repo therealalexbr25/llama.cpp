@@ -9,6 +9,9 @@
 #define MAT_VEC_FUSION_FLAGS_WEIGHT_SCALE 0x10
 #define MAT_VEC_FUSION_FLAGS_WEIGHT_SCALE_VEC 0x20
 #define MAT_VEC_FUSION_FLAGS_WEIGHT_SCALE_2D 0x40
+#define MAT_VEC_FUSION_FLAGS_POST_SCALE 0x80
+#define MAT_VEC_FUSION_FLAGS_SILU 0x100
+#define MAT_VEC_FUSION_FLAGS_SILU_SPLIT 0x200
 
 layout (binding = 0) readonly buffer A {A_TYPE data_a[];};
 #if defined(A_TYPEV4)
@@ -32,7 +35,7 @@ layout (binding = 1) readonly buffer BV4 {B_TYPEV4 data_b_v4[];};
 layout (binding = 2) writeonly buffer D {D_TYPE data_d[];};
 
 layout (binding = 3) readonly buffer Fuse0 {D_TYPE data_fuse0[];};
-layout (binding = 4) readonly buffer Fuse1 {D_TYPE data_fuse1[];};
+layout (binding = 4) buffer Fuse1 {D_TYPE data_fuse1[];};
 
 #ifdef MUL_MAT_ID
 layout (binding = 5) readonly buffer IDS {int data_ids[];};

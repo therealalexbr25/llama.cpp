@@ -1,0 +1,121 @@
+#version 450
+
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_8bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int32 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
+#extension GL_EXT_integer_dot_product : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_clustered : require
+
+#include "types.glsl"
+
+// Fused Qwen4/DSv4 HC up-projection (Q8_0, K=256, M=4*n_embd) + RESHAPE + DSV4_HC_PRE (gated):
+//   gate[i0, ih, t] = dot(w_up[ih * n_embd + i0, 0..255], quantize_q8_1(lo[0..255, t]))
+//   dst[i0, t]      = scale * sum_{ih=0..3} x[i0, ih, t] * sigmoid(gate[i0, ih, t])
+
+layout(constant_id = 0) const uint NUM_COLS = 1;
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform parameter
+{
+    uint n_embd;
+    uint nbx0; uint nbx1; uint nbx2;
+    uint nbd0; uint nbd1;
+    uint lo_v4_offset;
+    uint x_offset;
+    uint d_offset;
+    float scale;
+} p;
+
+layout(binding = 0) readonly buffer W { block_q8_0_packed16 data_w[]; };
+layout(binding = 1) readonly buffer LO { vec4 data_lo[]; };
+layout(binding = 2) readonly buffer X { float data_x[]; };
+layout(binding = 3) writeonly buffer D { float data_d[]; };
+
+shared int32_t sh_qs[NUM_COLS][64];
+shared float   sh_d[NUM_COLS][8];
+
+int32_t repack_q8_0(const uint ib, const uint iqs) {
+    return pack32(i16vec2(data_w[ib].qs[iqs * 2u],
+                          data_w[ib].qs[iqs * 2u + 1u]));
+}
+
+void main() {
+    const uint tid   = gl_LocalInvocationID.x;
+    const uint q_ib  = tid >> 3;   // 0..7 (8 blocks of 32 floats = 256)
+    const uint q_iqs = tid & 7u;   // 0..7 (8 vec4s per block)
+
+    // Quantize lo[0..255, t] for t = 0..NUM_COLS-1 into shared memory
+    // using the exact same formula as quantize_q8_1.comp.
+    [[unroll]] for (uint t = 0; t < NUM_COLS; ++t) {
+        vec4 vals = data_lo[p.lo_v4_offset + t * 64u + tid];
+        const vec4 abs_vals = abs(vals);
+        const float thread_max = max(max(abs_vals.x, abs_vals.y), max(abs_vals.z, abs_vals.w));
+        const float amax = subgroupClusteredMax(thread_max, 8u);
+
+        const float d = amax / 127.0f;
+        const float d_inv = d != 0.0f ? 1.0f / d : 0.0f;
+        vals = round(vals * d_inv);
+        sh_qs[t][tid] = pack32(i8vec4(round(vals)));
+        if (q_iqs == 0u) {
+            sh_d[t][q_ib] = unpackHalf2x16(packHalf2x16(vec2(d, 0.0f))).x;
+        }
+    }
+
+    barrier();
+
+    const uint local_i0 = tid >> 4;  // 0..3 (4 output elements per WG)
+    const uint lane     = tid & 15u; // 0..15 (16 lanes per output element)
+    const uint i0       = gl_WorkGroupID.x * 4u + local_i0;
+    const uint i0_safe  = min(i0, p.n_embd - 1u);
+
+    const uint blk0 = lane >> 2;   // 0..3
+    const uint blk1 = blk0 + 4u;   // 4..7
+    const uint iqs  = lane & 3u;   // 0..3 (2 int32s = 8 int8s per iter)
+    const uint qs0_idx = blk0 * 8u + iqs * 2u;
+    const uint qs1_idx = blk1 * 8u + iqs * 2u;
+
+    float result[NUM_COLS];
+    [[unroll]] for (uint t = 0; t < NUM_COLS; ++t) {
+        result[t] = 0.0f;
+    }
+
+    [[unroll]] for (uint ih = 0; ih < 4u; ++ih) {
+        const uint row = ih * p.n_embd + i0_safe;
+        const uint a0  = row * 8u + blk0;
+        const uint a1  = a0 + 4u;
+
+        const int32_t a0_qs0 = repack_q8_0(a0, iqs * 2u);
+        const int32_t a0_qs1 = repack_q8_0(a0, iqs * 2u + 1u);
+        const float   da0    = float(data_w[a0].d);
+
+        const int32_t a1_qs0 = repack_q8_0(a1, iqs * 2u);
+        const int32_t a1_qs1 = repack_q8_0(a1, iqs * 2u + 1u);
+        const float   da1    = float(data_w[a1].d);
+
+        [[unroll]] for (uint t = 0; t < NUM_COLS; ++t) {
+            const int32_t q0 = dotPacked4x8EXT(a0_qs0, sh_qs[t][qs0_idx]) +
+                               dotPacked4x8EXT(a0_qs1, sh_qs[t][qs0_idx + 1u]);
+            const int32_t q1 = dotPacked4x8EXT(a1_qs0, sh_qs[t][qs1_idx]) +
+                               dotPacked4x8EXT(a1_qs1, sh_qs[t][qs1_idx + 1u]);
+            float acc = float(q0) * da0 * sh_d[t][blk0] + float(q1) * da1 * sh_d[t][blk1];
+            acc = subgroupClusteredAdd(acc, 16u);
+            if (lane == 0u) {
+                const float wv = 1.0f / (1.0f + exp(-acc));
+                const uint x_idx = p.x_offset + i0_safe * p.nbx0 + ih * p.nbx1 + t * p.nbx2;
+                result[t] = fma(data_x[x_idx], wv, result[t]);
+            }
+        }
+    }
+
+    if (lane == 0u && i0 < p.n_embd) {
+        [[unroll]] for (uint t = 0; t < NUM_COLS; ++t) {
+            data_d[p.d_offset + i0 * p.nbd0 + t * p.nbd1] = p.scale * result[t];
+        }
+    }
+}

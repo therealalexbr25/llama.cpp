@@ -38,7 +38,7 @@ void calc_superblock(const uint a_offset, const uint b_offset, const uint itid, 
             const uint qs = uint(data_a[ibi].qs[2 * itid + l]);
             const uint sign7 = qs >> 9;
             const uint s8 = sign7 | ((uint(bitCount(sign7)) & 1u) << 7);
-            const uvec2 grid = iq2xs_grid[qs & 511u];
+            const uvec2 grid = iq2xs_grid_lookup(qs & 511u);
             const vec4 grid0 = vec4(unpack8(grid.x));
             const vec4 grid1 = vec4(unpack8(grid.y));
 

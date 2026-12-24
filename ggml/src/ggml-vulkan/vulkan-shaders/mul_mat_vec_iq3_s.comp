@@ -46,8 +46,8 @@ void calc_superblock(const uint a_offset, const uint b_offset, const uint itid, 
             const uint qs0 = q16 & 0xFFu;
             const uint qs1 = q16 >> 8;
             const uint qh4 = qh4_vals[n];
-            const vec4 grid0 = vec4(unpack8(iq3s_grid[qs0 | ((qh4 << (8u - 2u * ll)) & 0x100u)]));
-            const vec4 grid1 = vec4(unpack8(iq3s_grid[qs1 | ((qh4 << (7u - 2u * ll)) & 0x100u)]));
+            const vec4 grid0 = vec4(unpack8(iq3s_grid_lookup(qs0 | ((qh4 << (8u - 2u * ll)) & 0x100u))));
+            const vec4 grid1 = vec4(unpack8(iq3s_grid_lookup(qs1 | ((qh4 << (7u - 2u * ll)) & 0x100u))));
 
             const uint s8 = (sign16_vals[n] >> (8u * ll)) & 0xFFu;
             const uvec4 smask0 = (uvec4(s8) << uvec4(31u, 30u, 29u, 28u)) & 0x80000000u;

@@ -37,6 +37,8 @@ layout (push_constant) uniform parameter
     uint ne12;
     uint broadcast2;
     uint broadcast3;
+    float post_scale;
+    uint silu_rows;
 #endif
 } p;
 
@@ -105,6 +107,27 @@ layout (constant_id = 2) const uint NUM_COLS = 1;
         (acc) *= FLOAT_TYPE(data_fuse0[WEIGHT_SCALE_INDEX(row)]); \
     }
 
+void store_result(FLOAT_TYPE val, const uint j, const uint d_offset, const uint row) {
+#ifndef MUL_MAT_ID
+    if ((p.fusion_flags & MAT_VEC_FUSION_FLAGS_POST_SCALE) != 0) {
+        val *= FLOAT_TYPE(p.post_scale);
+    }
+    if ((p.fusion_flags & MAT_VEC_FUSION_FLAGS_SILU_SPLIT) != 0) {
+        data_d[j*p.batch_stride_d + d_offset + row] = D_TYPE(val);
+        if (row < p.silu_rows) {
+            const float vf = float(val);
+            data_fuse1[j*p.silu_rows + row] = D_TYPE(vf / (1.0f + exp(-vf)));
+        }
+        return;
+    }
+    if ((p.fusion_flags & MAT_VEC_FUSION_FLAGS_SILU) != 0) {
+        const float vf = float(val);
+        val = FLOAT_TYPE(vf / (1.0f + exp(-vf)));
+    }
+#endif
+    data_d[j*p.batch_stride_d + d_offset + row] = D_TYPE(val);
+}
+
 #ifdef USE_SUBGROUP_ADD_NO_SHMEM
 void reduce_result(inout FLOAT_TYPE temp[NUM_COLS][NUM_ROWS], const in uint32_t d_offset, const in uint32_t first_row, const in uint32_t num_rows, const in uint32_t tid) {
     [[unroll]] for (uint j = 0; j < NUM_COLS; ++j) {
@@ -138,7 +161,7 @@ void reduce_result(inout FLOAT_TYPE temp[NUM_COLS][NUM_ROWS], const in uint32_t 
                     temp[j][n] += FLOAT_TYPE(data_fuse1[j*p.batch_stride_d + d_offset + first_row + n]);
                 }
 #endif
-                data_d[j*p.batch_stride_d + d_offset + first_row + n] = D_TYPE(temp[j][n]);
+                store_result(temp[j][n], j, d_offset, first_row + n);
             }
         }
     }
@@ -195,7 +218,7 @@ void reduce_result(FLOAT_TYPE temp[NUM_COLS][NUM_ROWS], const in uint32_t d_offs
                     temp[j][n] += FLOAT_TYPE(data_fuse1[j*p.batch_stride_d + d_offset + first_row + n]);
                 }
 #endif
-                data_d[j*p.batch_stride_d + d_offset + first_row + n] = D_TYPE(temp[j][n]);
+                store_result(temp[j][n], j, d_offset, first_row + n);
             }
         }
     }
@@ -242,7 +265,7 @@ void reduce_result(FLOAT_TYPE temp[NUM_COLS][NUM_ROWS], const in uint32_t d_offs
                     tmpsh[j][n][0] += FLOAT_TYPE(data_fuse1[j*p.batch_stride_d + d_offset + first_row + n]);
                 }
 #endif
-                data_d[j*p.batch_stride_d + d_offset + first_row + n] = D_TYPE(tmpsh[j][n][0]);
+                store_result(tmpsh[j][n][0], j, d_offset, first_row + n);
             }
         }
     }

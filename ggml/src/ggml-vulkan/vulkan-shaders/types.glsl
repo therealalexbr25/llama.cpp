@@ -625,12 +625,14 @@ void init_iq_shmem(uvec3 wgsize)
 #if defined(DATA_A_IQ2_XXS) || defined(DATA_A_IQ2_XS) || defined(DATA_A_IQ2_S)
 layout (binding = IQ_GRID_BINDING) readonly buffer IQGrid { uvec2 iq_grid[]; };
 
+#if !defined(IQ_GRID_FROM_SSBO)
 #if defined(DATA_A_IQ2_S)
 shared uvec2 iq2s_grid[1024];
 #elif defined(DATA_A_IQ2_XS)
 shared uvec2 iq2xs_grid[512];
 #else
 shared uvec2 iq2xxs_grid[256];
+#endif
 #endif
 #endif
 
@@ -650,6 +652,15 @@ struct block_iq2_xxs_packed16
 };
 
 #if defined(DATA_A_IQ2_XXS)
+#if defined(IQ_GRID_FROM_SSBO)
+uvec2 iq2xxs_grid_lookup(uint idx) {
+    return iq_grid[IQ2XXS_GRID_OFFSET / 8 + idx];
+}
+void init_iq_shmem(uvec3 wgsize) {}
+#else
+uvec2 iq2xxs_grid_lookup(uint idx) {
+    return iq2xxs_grid[idx];
+}
 #define NEEDS_INIT_IQ_SHMEM
 void init_iq_shmem(uvec3 wgsize)
 {
@@ -661,6 +672,7 @@ void init_iq_shmem(uvec3 wgsize)
     }
     barrier();
 }
+#endif
 
 #define QUANT_K QUANT_K_IQ2_XXS
 #define QUANT_R QUANT_R_IQ2_XXS
@@ -686,6 +698,15 @@ struct block_iq2_xs_packed16
 };
 
 #if defined(DATA_A_IQ2_XS)
+#if defined(IQ_GRID_FROM_SSBO)
+uvec2 iq2xs_grid_lookup(uint idx) {
+    return iq_grid[IQ2XS_GRID_OFFSET / 8 + idx];
+}
+void init_iq_shmem(uvec3 wgsize) {}
+#else
+uvec2 iq2xs_grid_lookup(uint idx) {
+    return iq2xs_grid[idx];
+}
 #define NEEDS_INIT_IQ_SHMEM
 void init_iq_shmem(uvec3 wgsize)
 {
@@ -697,6 +718,7 @@ void init_iq_shmem(uvec3 wgsize)
     }
     barrier();
 }
+#endif
 
 #define QUANT_K QUANT_K_IQ2_XS
 #define QUANT_R QUANT_R_IQ2_XS
@@ -724,6 +746,15 @@ struct block_iq2_s_packed16
 };
 
 #if defined(DATA_A_IQ2_S)
+#if defined(IQ_GRID_FROM_SSBO)
+uvec2 iq2s_grid_lookup(uint idx) {
+    return iq_grid[IQ2S_GRID_OFFSET / 8 + idx];
+}
+void init_iq_shmem(uvec3 wgsize) {}
+#else
+uvec2 iq2s_grid_lookup(uint idx) {
+    return iq2s_grid[idx];
+}
 #define NEEDS_INIT_IQ_SHMEM
 void init_iq_shmem(uvec3 wgsize)
 {
@@ -735,6 +766,7 @@ void init_iq_shmem(uvec3 wgsize)
     }
     barrier();
 }
+#endif
 
 #define QUANT_K QUANT_K_IQ2_S
 #define QUANT_R QUANT_R_IQ2_S
@@ -745,10 +777,12 @@ void init_iq_shmem(uvec3 wgsize)
 #if defined(DATA_A_IQ3_XXS) || defined(DATA_A_IQ3_S)
 layout (binding = IQ_GRID_BINDING) readonly buffer IQGrid { uint32_t iq_grid[]; };
 
+#if !defined(IQ_GRID_FROM_SSBO)
 #if defined(DATA_A_IQ3_S)
 shared uint32_t iq3s_grid[512];
 #else
 shared uint32_t iq3xxs_grid[256];
+#endif
 #endif
 #endif
 
@@ -768,6 +802,15 @@ struct block_iq3_xxs_packed16
 };
 
 #if defined(DATA_A_IQ3_XXS)
+#if defined(IQ_GRID_FROM_SSBO)
+uint32_t iq3xxs_grid_lookup(uint idx) {
+    return iq_grid[IQ3XXS_GRID_OFFSET / 4 + idx];
+}
+void init_iq_shmem(uvec3 wgsize) {}
+#else
+uint32_t iq3xxs_grid_lookup(uint idx) {
+    return iq3xxs_grid[idx];
+}
 #define NEEDS_INIT_IQ_SHMEM
 void init_iq_shmem(uvec3 wgsize)
 {
@@ -779,6 +822,7 @@ void init_iq_shmem(uvec3 wgsize)
     }
     barrier();
 }
+#endif
 
 #define QUANT_K QUANT_K_IQ3_XXS
 #define QUANT_R QUANT_R_IQ3_XXS
@@ -808,6 +852,15 @@ struct block_iq3_s_packed16
 };
 
 #if defined(DATA_A_IQ3_S)
+#if defined(IQ_GRID_FROM_SSBO)
+uint32_t iq3s_grid_lookup(uint idx) {
+    return iq_grid[IQ3S_GRID_OFFSET / 4 + idx];
+}
+void init_iq_shmem(uvec3 wgsize) {}
+#else
+uint32_t iq3s_grid_lookup(uint idx) {
+    return iq3s_grid[idx];
+}
 #define NEEDS_INIT_IQ_SHMEM
 void init_iq_shmem(uvec3 wgsize)
 {
@@ -819,6 +872,7 @@ void init_iq_shmem(uvec3 wgsize)
     }
     barrier();
 }
+#endif
 
 #define QUANT_K QUANT_K_IQ3_S
 #define QUANT_R QUANT_R_IQ3_S

@@ -42,8 +42,8 @@ void calc_superblock(const uint a_offset, const uint b_offset, const uint itid, 
             const uint qs1 = q16 >> 8;
             const uint sign7 = bitfieldExtract(signscale[n], 7 * int(2 * (itid & 1) + l), 7);
             const uint s8 = sign7 | ((uint(bitCount(sign7)) & 1u) << 7);
-            const vec4 grid0 = vec4(unpack8(iq3xxs_grid[qs0]));
-            const vec4 grid1 = vec4(unpack8(iq3xxs_grid[qs1]));
+            const vec4 grid0 = vec4(unpack8(iq3xxs_grid_lookup(qs0)));
+            const vec4 grid1 = vec4(unpack8(iq3xxs_grid_lookup(qs1)));
 
             const uvec4 smask0 = (uvec4(s8) << uvec4(31u, 30u, 29u, 28u)) & 0x80000000u;
             const uvec4 smask1 = (uvec4(s8) << uvec4(27u, 26u, 25u, 24u)) & 0x80000000u;

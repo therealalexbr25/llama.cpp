@@ -76,7 +76,11 @@ struct vk_mat_vec_push_constants {
     uint32_t ne12;
     uint32_t broadcast2;
     uint32_t broadcast3;
+    float    post_scale;
+    uint32_t silu_rows;
 };
+
+static_assert(sizeof(vk_mat_vec_push_constants) <= 128, "sizeof(vk_mat_vec_push_constants) must be <= 128");
 
 struct vk_mat_vec_p021_push_constants {
     uint32_t ncols_x;
@@ -271,6 +275,21 @@ struct vk_op_dsv4_hc_pre_push_constants {
 
     float scale;
 };
+
+struct vk_op_dsv4_hc_up_pre_push_constants {
+    uint32_t n_embd;
+
+    uint32_t nbx0; uint32_t nbx1; uint32_t nbx2;
+    uint32_t nbd0; uint32_t nbd1;
+
+    uint32_t lo_v4_offset;
+    uint32_t x_offset;
+    uint32_t d_offset;
+
+    float scale;
+};
+
+static_assert(sizeof(vk_op_dsv4_hc_up_pre_push_constants) <= 128, "sizeof(vk_op_dsv4_hc_up_pre_push_constants) must be <= 128");
 
 struct vk_op_dsv4_hc_post_push_constants {
     uint32_t n_embd;
@@ -1199,6 +1218,16 @@ template <> inline void init_pushconst_tensor_offsets(ggml_backend_vk_context * 
     GGML_UNUSED(src3);
 }
 
+template <> inline void init_pushconst_tensor_offsets(ggml_backend_vk_context * ctx, vk_op_dsv4_hc_up_pre_push_constants &p, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * src2, const ggml_tensor * src3, ggml_tensor * dst) {
+    GGML_ASSERT(get_misalign_bytes(ctx, src0) == 0);
+    GGML_ASSERT((get_misalign_bytes(ctx, src1) % 16) == 0);
+    p.lo_v4_offset = get_misalign_bytes(ctx, src1) / 16;
+    p.x_offset     = get_misalign_bytes(ctx, src2) / ggml_type_size(src2->type);
+    p.d_offset     = get_misalign_bytes(ctx, dst)  / ggml_type_size(dst->type);
+
+    GGML_UNUSED(src3);
+}
+
 template <> inline void init_pushconst_tensor_offsets(ggml_backend_vk_context * ctx, vk_op_dsv4_hc_post_push_constants &p, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * src2, const ggml_tensor * src3, ggml_tensor * dst) {
     p.x_offset = get_misalign_bytes(ctx, src0) / ggml_type_size(src0->type);
     p.r_offset = get_misalign_bytes(ctx, src1) / ggml_type_size(src1->type);
@@ -1418,7 +1447,7 @@ template <> inline void init_pushconst_tensor_offsets(ggml_backend_vk_context * 
 
 static vk_op_binary_push_constants ggml_vk_rms_norm_push_constants(
         const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * dst,
-        float eps, uint32_t num_partials) {
+        float eps, uint32_t num_partials, float post_scale = 1.0f) {
     const uint32_t src0_type_size = ggml_type_size(src0->type);
     const uint32_t src1_type_size = ggml_type_size(src1->type);
     const uint32_t dst_type_size = ggml_type_size(dst->type);
@@ -1429,6 +1458,6 @@ static vk_op_binary_push_constants ggml_vk_rms_norm_push_constants(
         (uint32_t)src1->ne[0], (uint32_t)src1->ne[1], (uint32_t)src1->ne[2],(uint32_t)src1->ne[3], (uint32_t)src1->nb[0] / src1_type_size, (uint32_t)src1->nb[1] / src1_type_size, (uint32_t)src1->nb[2] / src1_type_size, (uint32_t)src1->nb[3] / src1_type_size,
         (uint32_t) dst->ne[0], (uint32_t) dst->ne[1], (uint32_t) dst->ne[2],(uint32_t) dst->ne[3], (uint32_t) dst->nb[0] /  dst_type_size, (uint32_t) dst->nb[1] /  dst_type_size, (uint32_t) dst->nb[2] /  dst_type_size, (uint32_t) dst->nb[3] /  dst_type_size,
         0,
-        eps, 0.0f, (int32_t)num_partials,
+        eps, post_scale, (int32_t)num_partials,
     };
 }

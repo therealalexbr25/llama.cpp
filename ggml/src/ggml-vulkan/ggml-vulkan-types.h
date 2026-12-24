@@ -636,6 +636,30 @@ static constexpr std::initializer_list<std::array<int, 3>> hc_post_sigmoid_gate_
 
 static constexpr std::initializer_list<ggml_op> l2_norm_scale_pattern { GGML_OP_L2_NORM, GGML_OP_SCALE };
 
+static constexpr std::initializer_list<ggml_op> rms_norm_scale_pattern { GGML_OP_RMS_NORM, GGML_OP_SCALE };
+
+static constexpr std::initializer_list<ggml_op> dsv4_hc_up_pre_pattern { GGML_OP_MUL_MAT, GGML_OP_RESHAPE, GGML_OP_DSV4_HC_PRE };
+
+static constexpr std::initializer_list<std::array<int, 3>> dsv4_hc_up_pre_edges {
+    { 1, 0, 0 }, // reshape->src[0] == mul_mat
+    { 2, 1, 1 }, // hc_pre->src[1]  == reshape
+};
+
+static constexpr std::initializer_list<ggml_op> mm_scale_view_silu_pattern { GGML_OP_MUL_MAT, GGML_OP_SCALE, GGML_OP_VIEW, GGML_OP_UNARY };
+
+static constexpr std::initializer_list<std::array<int, 3>> mm_scale_view_silu_edges {
+    { 1, 0, 0 }, // scale->src[0] == mul_mat
+    { 2, 0, 1 }, // view->src[0]  == scale
+    { 3, 0, 2 }, // silu->src[0]  == view
+};
+
+static constexpr std::initializer_list<ggml_op> mm_scale_silu_pattern { GGML_OP_MUL_MAT, GGML_OP_SCALE, GGML_OP_UNARY };
+
+static constexpr std::initializer_list<std::array<int, 3>> mm_scale_silu_edges {
+    { 1, 0, 0 }, // scale->src[0] == mul_mat
+    { 2, 0, 1 }, // silu->src[0]  == scale
+};
+
 static constexpr std::initializer_list<ggml_op> add_scale_pattern { GGML_OP_ADD, GGML_OP_SCALE };
 
 // inkling2 cross-pass control gate: (cur - tanh(forget)*cur) + tanh(gain)*message
@@ -745,6 +769,7 @@ enum topk_moe_mode {
 
 enum rms_norm_mode {
     RMS_NORM_MUL,
+    RMS_NORM_SCALE,
     RMS_NORM_MUL_ADD,
     RMS_NORM_MUL_ADD_MUL,
     RMS_NORM_MUL_ROPE,
@@ -1093,6 +1118,7 @@ struct vk_device_struct {
     vk_pipeline pipeline_dsv4_hc_comb_f32;
     vk_pipeline pipeline_dsv4_hc_pre_f32;
     vk_pipeline pipeline_dsv4_hc_pre_gated_f32;
+    vk_pipeline pipeline_dsv4_hc_up_pre_q8_0[mul_mat_vec_max_cols];
     vk_pipeline pipeline_dsv4_hc_post_f32;
     vk_pipeline pipeline_dsv4_hc_post_nocomb_f32;
     vk_pipeline pipeline_add_scale_f32;
@@ -1280,6 +1306,9 @@ typedef std::vector<vk_submission> vk_sequence;
 #define MAT_VEC_FUSION_FLAGS_WEIGHT_SCALE 0x10
 #define MAT_VEC_FUSION_FLAGS_WEIGHT_SCALE_VEC 0x20
 #define MAT_VEC_FUSION_FLAGS_WEIGHT_SCALE_2D 0x40
+#define MAT_VEC_FUSION_FLAGS_POST_SCALE 0x80
+#define MAT_VEC_FUSION_FLAGS_SILU 0x100
+#define MAT_VEC_FUSION_FLAGS_SILU_SPLIT 0x200
 
 struct vk_staging_memcpy {
     vk_staging_memcpy(void * _dst, const void * _src, size_t _n) : dst(_dst), src(_src), n(_n) {}
@@ -1493,6 +1522,8 @@ struct ggml_backend_vk_context {
     bool fused_inkling_control_gate {};
     bool fused_situ {};
     bool fused_attn_res_mix {};
+    bool fused_dsv4_hc_up_pre {};
+    bool fused_mm_scale_silu {};
     rms_norm_mode fused_rms_norm_mode {RMS_NORM_COUNT};
 
     // for GGML_VK_PERF_LOGGER

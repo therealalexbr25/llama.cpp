@@ -41,7 +41,7 @@ void calc_superblock(const uint a_offset, const uint b_offset, const uint itid, 
 
         [[unroll]] for (uint n = 0; n < num_rows; ++n) {
             const uint qs = (qh_qs[n] >> (10u * l)) & 0x3FFu;
-            const uvec2 grid = iq2s_grid[qs];
+            const uvec2 grid = iq2s_grid_lookup(qs);
             const vec4 grid0 = vec4(unpack8(grid.x));
             const vec4 grid1 = vec4(unpack8(grid.y));
 
